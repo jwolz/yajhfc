@@ -76,6 +76,7 @@ public abstract class MacOSXSupport {
 	public static void setUIProperties() {
 		System.setProperty("apple.laf.useScreenMenuBar", "true");
         System.setProperty("com.apple.mrj.application.apple.menu.about.name", VersionInfo.AppShortName);
+        System.setProperty("apple.awt.application.name", VersionInfo.AppShortName);
 	}
 	
 	/**

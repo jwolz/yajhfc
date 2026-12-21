@@ -36,99 +36,142 @@
  */
 package yajhfc.macosx;
 
-import java.awt.Frame;
+import java.awt.Desktop;
 import java.awt.Image;
 import java.awt.PopupMenu;
+import java.awt.Taskbar;
+import java.awt.desktop.AboutEvent;
+import java.awt.desktop.AboutHandler;
+import java.awt.desktop.AppReopenedEvent;
+import java.awt.desktop.AppReopenedListener;
+import java.awt.desktop.PreferencesEvent;
+import java.awt.desktop.PreferencesHandler;
+import java.awt.desktop.QuitEvent;
+import java.awt.desktop.QuitHandler;
+import java.awt.desktop.QuitResponse;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import javax.swing.Action;
+import javax.swing.SwingUtilities;
 
 import yajhfc.launch.MainApplicationFrame;
 
-import com.apple.eawt.Application;
-import com.apple.eawt.ApplicationAdapter;
-import com.apple.eawt.ApplicationEvent;
-import com.apple.eawt.ApplicationListener;
-
 /**
- * @author jonas
+ * Mac OS X integration based on the java.awt.Desktop and java.awt.Taskbar
+ * APIs introduced in Java 9 (replacing the removed com.apple.eawt classes).
+ * <p>
+ * This class must be compiled for Java 9 or later. On older Java versions
+ * loading it fails and MacOSXSupport.getInstance() returns null.
  *
+ * @author jonas
  */
 public class MacOSXSupportImpl extends MacOSXSupport {
-	private ApplicationListener appListener = null;
-	
+	private static final Logger log = Logger.getLogger(MacOSXSupportImpl.class.getName());
+
 	protected MainApplicationFrame mainWindow;
 	protected Action actPreferences;
 	protected Action actAbout;
 	protected Action actQuit;
-	
-	/* (non-Javadoc)
-	 * @see yajhfc.macosx.MacOSXSupport#setApplicationMenuActions(javax.swing.Action, javax.swing.Action, javax.swing.Action)
-	 */
+
+	private boolean handlersInstalled = false;
+
+	private static boolean desktopSupports(Desktop.Action action) {
+		return Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(action);
+	}
+
+	private static boolean taskbarSupports(Taskbar.Feature feature) {
+		return Taskbar.isTaskbarSupported() && Taskbar.getTaskbar().isSupported(feature);
+	}
+
 	@Override
 	public void setApplicationMenuActions(MainApplicationFrame mainWin, Action preferencesAction,
 			Action aboutAction, Action quitAction) {
-		Application app = Application.getApplication();
-		if (appListener == null) {
-			appListener = new ApplicationAdapter() {
-				@Override
-				public void handleAbout(ApplicationEvent arg0) {
-					if (actAbout != null) {
-						actAbout.actionPerformed(null);
-						arg0.setHandled(true);
-					}
-				}
-				
-				@Override
-				public void handleQuit(ApplicationEvent arg0) {
-					if (actQuit != null) {
-						actQuit.actionPerformed(null);
-						//arg0.setHandled(true);
-					}
-				}
-				
-				@Override
-				public void handlePreferences(ApplicationEvent arg0) {
-					if (actPreferences != null) {
-						actPreferences.actionPerformed(null);
-						arg0.setHandled(true);
-					}
-				}
-				
-				@Override
-				public void handleReOpenApplication(ApplicationEvent arg0) {
-					if (mainWindow != null) {
-						mainWindow.bringToFront();
-					}
-				}
-			};
-			app.addApplicationListener(appListener);
-		}
 		this.mainWindow = mainWin;
 		this.actAbout = aboutAction;
-		app.setEnabledAboutMenu(aboutAction != null);
 		this.actPreferences = preferencesAction;
-		app.setEnabledPreferencesMenu(preferencesAction != null);
 		this.actQuit = quitAction;
+
+		if (!Desktop.isDesktopSupported())
+			return;
+		Desktop desktop = Desktop.getDesktop();
+
+		if (!handlersInstalled) {
+			if (desktop.isSupported(Desktop.Action.APP_QUIT_HANDLER)) {
+				desktop.setQuitHandler(new QuitHandler() {
+					public void handleQuitRequestWith(QuitEvent e, final QuitResponse response) {
+						if (actQuit == null) {
+							response.performQuit();
+							return;
+						}
+						// Let YajHFC shut down itself (saving settings etc.), like the old implementation did
+						response.cancelQuit();
+						SwingUtilities.invokeLater(new Runnable() {
+							public void run() {
+								actQuit.actionPerformed(null);
+							}
+						});
+					}
+				});
+			}
+			if (desktop.isSupported(Desktop.Action.APP_EVENT_REOPENED)) {
+				desktop.addAppEventListener(new AppReopenedListener() {
+					public void appReopened(AppReopenedEvent e) {
+						if (mainWindow != null) {
+							mainWindow.bringToFront();
+						}
+					}
+				});
+			}
+			handlersInstalled = true;
+		}
+
+		if (desktop.isSupported(Desktop.Action.APP_ABOUT)) {
+			desktop.setAboutHandler(aboutAction == null ? null : new AboutHandler() {
+				public void handleAbout(AboutEvent e) {
+					if (actAbout != null)
+						actAbout.actionPerformed(null);
+				}
+			});
+		}
+		if (desktop.isSupported(Desktop.Action.APP_PREFERENCES)) {
+			desktop.setPreferencesHandler(preferencesAction == null ? null : new PreferencesHandler() {
+				public void handlePreferences(PreferencesEvent e) {
+					if (actPreferences != null)
+						actPreferences.actionPerformed(null);
+				}
+			});
+		}
 	}
 
 	@Override
 	public PopupMenu getDockIconMenu() {
-		return Application.getApplication().getDockMenu();
+		if (taskbarSupports(Taskbar.Feature.MENU))
+			return Taskbar.getTaskbar().getMenu();
+		return null;
 	}
 
 	@Override
 	public void setDockIconBadge(String badge) {
-		Application.getApplication().setDockIconBadge(badge);
+		if (taskbarSupports(Taskbar.Feature.ICON_BADGE_TEXT))
+			Taskbar.getTaskbar().setIconBadge(badge);
 	}
 
 	@Override
 	public void setDockIconImage(Image image) {
-		Application.getApplication().setDockIconImage(image);
+		if (taskbarSupports(Taskbar.Feature.ICON_IMAGE)) {
+			try {
+				Taskbar.getTaskbar().setIconImage(image);
+			} catch (Exception e) {
+				log.log(Level.WARNING, "Could not set dock icon", e);
+			}
+		}
 	}
 
 	@Override
 	public void setDockIconMenu(PopupMenu menu) {
-		Application.getApplication().setDockMenu(menu);
+		if (taskbarSupports(Taskbar.Feature.MENU))
+			Taskbar.getTaskbar().setMenu(menu);
 	}
 
 }
